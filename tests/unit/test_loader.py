@@ -265,30 +265,27 @@ def make_cor20(flags: int, native_rva: int = 0, native_size: int = 0) -> bytes:
     return bytes(header)
 
 
-def test_a_header_declaring_an_impossible_size_is_distrusted() -> None:
+def forged_size() -> bytes:
     forged = bytearray(make_cor20(flags=COR20_IL_ONLY))
     struct.pack_into("<I", forged, 0, 0xDEADBEEF)
-    assert loader.read_clr(FakePE(0x2000, 72, bytes(forged))) == (False, False)
+    return bytes(forged)
 
 
-def test_a_native_header_with_a_zero_address_still_counts() -> None:
-    fake = FakePE(0x2000, 72, make_cor20(flags=COR20_IL_ONLY, native_rva=0, native_size=64))
-    assert loader.read_clr(fake) == (True, True)
-
-
-def test_il_only_assembly_is_pure_managed() -> None:
-    fake = FakePE(0x2000, 72, make_cor20(flags=COR20_IL_ONLY))
-    assert loader.read_clr(fake) == (True, False)
-
-
-def test_a_header_without_the_il_only_flag_is_not_managed() -> None:
-    fake = FakePE(0x2000, 72, make_cor20(flags=0))
-    assert loader.read_clr(fake) == (False, False)
-
-
-def test_an_empty_cor20_header_is_not_managed() -> None:
-    fake = FakePE(0x2000, 72, b"")
-    assert loader.read_clr(fake) == (False, False)
+@pytest.mark.parametrize(
+    ("content", "expected"),
+    [
+        (forged_size(), (False, False)),
+        (make_cor20(flags=COR20_IL_ONLY, native_rva=0, native_size=64), (True, True)),
+        (make_cor20(flags=COR20_IL_ONLY), (True, False)),
+        (make_cor20(flags=0), (False, False)),
+        (b"", (False, False)),
+    ],
+    ids=["impossible size", "native at address zero", "il only", "no il only flag", "empty"],
+)
+def test_the_cor20_header_decides_managed_and_native(
+    content: bytes, expected: tuple[bool, bool]
+) -> None:
+    assert loader.read_clr(FakePE(0x2000, 72, content)) == expected
 
 
 def test_an_accessor_that_throws_after_parsing_is_refused(
