@@ -19,7 +19,7 @@ from pathlib import Path
 import pytest
 
 from conftest import ELF64, JUNK, MACHO, PE32, PE64, WILSON_MARGIN_AT_FULL_AGREEMENT
-from eous import _native, cli, digest, pool, report
+from eous import _native, cli, digest, paths, pool, report
 
 
 @cache
@@ -386,13 +386,68 @@ def test_a_bad_number_is_a_usage_error_that_names_it(
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="a symlink needs privilege on Windows")
-def test_a_symlink_loop_is_refused_as_absent(
+def test_a_symlink_loop_is_refused_as_a_broken_link(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     (tmp_path / "a").symlink_to(tmp_path / "b")
     (tmp_path / "b").symlink_to(tmp_path / "a")
     assert cli.main(["hash", str(tmp_path / "a")]) == cli.REFUSED
-    assert "unreadable: file is absent" in capsys.readouterr().err
+    assert "unreadable: broken symbolic link" in capsys.readouterr().err
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs a named pipe and symlinks")
+def test_a_walk_reports_every_entry_it_cannot_digest(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    shutil.copy(PE64, tmp_path / "plain.exe")
+    os.mkfifo(tmp_path / "pipe")
+    (tmp_path / "dangling").symlink_to(tmp_path / "gone")
+    (tmp_path / "device").symlink_to("/dev/null")
+    assert cli.main(["hash", str(tmp_path)]) == cli.REFUSED
+    captured = capsys.readouterr()
+    assert len(captured.out.splitlines()) == 1
+    assert "dangling: unreadable: broken symbolic link" in captured.err
+    assert "device: unreadable: not a regular file" in captured.err
+    assert "pipe: unreadable: not a regular file" in captured.err
+
+
+@pytest.mark.parametrize(
+    "args",
+    [["hash", ""], ["compare", "", str(PE64)], ["match", "", "list.jsonl"], ["cross", ""]],
+    ids=["hash", "compare", "match", "cross"],
+)
+def test_an_empty_argument_is_a_usage_error(
+    args: list[str], capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert cli.main(args) == cli.USAGE
+    assert "an empty argument names nothing" in capsys.readouterr().err
+
+
+def test_an_internal_error_is_escaped(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def explode(_: object) -> int:
+        raise RuntimeError("\x1b[2Jgone")
+
+    monkeypatch.setattr(cli, "_dispatch", explode)
+    assert cli.main(["hash", str(PE64)]) == cli.INTERNAL
+    assert "internal error: \\x1b[2Jgone" in capsys.readouterr().err
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="the path length limit is Windows only")
+def test_a_path_longer_than_windows_allows_is_opened_extended_and_printed_as_given(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    deep = Path(paths.EXTENDED + str(tmp_path)).joinpath(*["d" * 50] * 6)
+    deep.mkdir(parents=True)
+    shutil.copy(PE64, deep / "long.exe")
+    plain = Path(str(deep)[len(paths.EXTENDED) :])
+    assert str(paths.long_path(plain / "long.exe")) == str(deep / "long.exe")
+    assert str(paths.long_path(Path("\\\\server\\share\\" + "d" * 300))).startswith(
+        paths.EXTENDED + "UNC\\server\\share\\"
+    )
+    assert cli.main(["hash", str(plain)]) == cli.OK
+    assert capsys.readouterr().out.startswith(str(plain / "long.exe"))
 
 
 def test_differing_targets_are_a_usage_error(capsys: pytest.CaptureFixture[str]) -> None:

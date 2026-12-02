@@ -23,7 +23,8 @@ class Table:
 @dataclass(frozen=True)
 class Matched:
     files: numpy.ndarray
-    in_file: numpy.ndarray
+    best: numpy.ndarray
+    holding: list[numpy.ndarray]
     closest: numpy.ndarray
     named: numpy.ndarray
 
@@ -47,7 +48,9 @@ def scores(stored: Table, sketch: bytes, cardinality: float) -> numpy.ndarray:
 # function bytes of both files. `starts` is where each stored file begins in `stored`, and
 # `names` lists the stored functions that carry a name.
 def match(query: Table, stored: Table, starts: numpy.ndarray, names: numpy.ndarray) -> Matched:
-    in_file = numpy.empty((len(query.lengths), len(starts)), dtype=numpy.float64)
+    forward = numpy.zeros(len(starts), dtype=numpy.float64)
+    peaks = numpy.empty(len(query.lengths), dtype=numpy.float64)
+    holding: list[numpy.ndarray] = []
     closest = numpy.empty(len(query.lengths), dtype=numpy.intp)
     named = numpy.full(len(query.lengths), -1, dtype=numpy.intp)
     in_query = numpy.zeros(len(stored.lengths), dtype=numpy.float64)
@@ -55,18 +58,20 @@ def match(query: Table, stored: Table, starts: numpy.ndarray, names: numpy.ndarr
     for row, cardinality in enumerate(query.cardinalities):
         first = row * digest.SKETCH_BYTES
         scored = scores(stored, query.sketches[first : first + digest.SKETCH_BYTES], cardinality)
-        in_file[row] = numpy.maximum.reduceat(scored, starts)
+        in_file = numpy.maximum.reduceat(scored, starts)
+        forward += query.lengths[row] * _gain(in_file)
+        holding.append(numpy.flatnonzero(in_file >= MATCH))
         closest[row] = scored.argmax()
+        peaks[row] = scored[closest[row]]
         numpy.maximum(in_query, scored, out=in_query)
         if names.size:
             best = names[scored[names].argmax()]
             if scored[best] >= MATCH:
                 named[row] = best
 
-    forward = query.lengths @ _gain(in_file)
     back = numpy.add.reduceat(stored.lengths * _gain(in_query), starts)
     both = query.lengths.sum() + numpy.add.reduceat(stored.lengths, starts)
-    return Matched((forward + back) * 100 / both, in_file, closest, named)
+    return Matched((forward + back) * 100 / both, peaks, holding, closest, named)
 
 
 def _gain(scored: numpy.ndarray) -> numpy.ndarray:

@@ -3,10 +3,12 @@
 
 from __future__ import annotations
 
+import os
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 
-from eous import _native, loader
+from eous import _native, loader, paths
 
 UNREADABLE = "unreadable"
 UNSUPPORTED_FORMAT = "unsupported_format"
@@ -16,6 +18,7 @@ MANAGED = "managed"
 NO_CODE = "no_code"
 INTERNAL_ERROR = "internal_error"
 PACKED_SHARE = 0.5
+FILE_COPIES = 4
 
 # 7.0 catches 44.1% of packed files, against 41.7% at 7.2, with the same 0.1% false alarms.
 ENTROPY_THRESHOLD = 7.0
@@ -69,7 +72,25 @@ def overran(path: Path, seconds: float) -> Analysis:
     return _refuse(path, UNREADABLE, f"the analysis exceeded its {seconds:.0f} s time limit")
 
 
+def _physical_memory() -> int:
+    if sys.platform == "win32":
+        from eous import _jobs
+
+        return _jobs.physical_memory()
+    else:
+        return os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE")
+
+
 def _analyse(path: Path, functions: bool) -> Analysis:
+    ceiling = _physical_memory() // FILE_COPIES
+    try:
+        size = paths.long_path(path).stat().st_size
+    except (OSError, ValueError):
+        size = 0
+    if size > ceiling:
+        detail = f"larger than a quarter of physical memory, {ceiling >> 20} MB"
+        return _refuse(path, UNREADABLE, detail)
+
     try:
         binary = loader.load(path, entry_points=functions)
     except loader.UnsupportedFormatError as exc:
@@ -92,7 +113,7 @@ def _analyse(path: Path, functions: bool) -> Analysis:
         )
         if writable is not None:
             return _refuse(
-                path, PACKED, f"executable section {writable} is writable", binary.sha256
+                path, PACKED, f'executable section "{writable}" is writable', binary.sha256
             )
 
     readable = [
@@ -113,7 +134,7 @@ def _analyse(path: Path, functions: bool) -> Analysis:
     found = None
     if functions:
         found = tuple(
-            Function(binary.image_base + start, length, digest)
+            Function((binary.image_base + start) % loader.ADDRESS_SPACE, length, digest)
             for start, length, digest in _native.functions(
                 [(section.virtual_address, section.data) for section in readable],
                 bits,

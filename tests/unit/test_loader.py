@@ -1,5 +1,6 @@
 # PE and ELF parsing: the containers accepted, the ones refused, and the code they present.
 
+import hashlib
 import struct
 import sys
 from pathlib import Path
@@ -179,6 +180,32 @@ def test_a_stripped_elf_still_presents_its_code(tmp_path: Path) -> None:
     assert b"".join(s.data for s in binary.sections) == code
 
 
+@pytest.mark.parametrize(
+    ("header", "name"),
+    [
+        (b"\x7fELF\x02\x01\x01" + bytes(11) + struct.pack("<H", 0) + bytes(44), "NONE"),
+        (b"\x7fELF\x02\x02\x01" + bytes(11) + struct.pack(">H", 183) + bytes(44), "AARCH64"),
+        (
+            b"MZ" + bytes(58) + struct.pack("<I", 64) + b"PE\0\0" + struct.pack("<H", 0xAA64),
+            "ARM64",
+        ),
+    ],
+    ids=["elf none", "elf big endian aarch64", "pe arm64"],
+)
+def test_another_architecture_is_refused_from_its_header_alone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, header: bytes, name: str
+) -> None:
+    def explode(_: bytes, entry_points: bool) -> object:
+        raise AssertionError("the body was parsed")
+
+    target = tmp_path / "foreign.bin"
+    target.write_bytes(header + bytes(1 << 20))
+    monkeypatch.setattr(loader, "_parse", explode)
+    with pytest.raises(UnsupportedArchError, match=f"^{name}$") as refused:
+        loader.load(target)
+    assert refused.value.sha256 == hashlib.sha256(target.read_bytes()).hexdigest()
+
+
 def test_a_parser_failure_becomes_a_loader_error(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -186,7 +213,7 @@ def test_a_parser_failure_becomes_a_loader_error(
         raise RuntimeError("parser gave up")
 
     target = tmp_path / "anything.bin"
-    target.write_bytes(b"\x7fELF" + bytes(60))
+    target.write_bytes(b"\x7fELF" + bytes(14) + struct.pack("<H", 62) + bytes(44))
     monkeypatch.setattr(loader, "_parse", explode)
     with pytest.raises(LoaderError, match="parser gave up"):
         loader.load(target)
