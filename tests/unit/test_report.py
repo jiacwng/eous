@@ -149,10 +149,11 @@ def with_code(monkeypatch: pytest.MonkeyPatch, *blobs: bytes) -> report.Analysis
     return report.analyse(PE64)
 
 
-def test_a_compressed_section_alone_refuses_as_fully_packed(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("blobs", [(NOISE,), (NOISE, CODE)], ids=["alone", "beside tiny code"])
+def test_a_compressed_section_refuses_as_fully_packed(
+    monkeypatch: pytest.MonkeyPatch, blobs: tuple[bytes, ...]
 ) -> None:
-    result = with_code(monkeypatch, NOISE)
+    result = with_code(monkeypatch, *blobs)
     assert result.refusal == report.Refusal(report.PACKED, "100% of executable code is compressed")
 
 
@@ -168,25 +169,21 @@ def test_a_substantial_readable_section_keeps_the_digest(monkeypatch: pytest.Mon
     assert with_code(monkeypatch, NOISE, CODE * 2048).digest is not None
 
 
-def test_a_tiny_readable_section_leaves_the_binary_packed(monkeypatch: pytest.MonkeyPatch) -> None:
-    result = with_code(monkeypatch, NOISE, CODE)
-    assert result.refusal == report.Refusal(report.PACKED, "100% of executable code is compressed")
-
-
 def test_half_the_code_compressed_refuses_as_packed(monkeypatch: pytest.MonkeyPatch) -> None:
     readable = CODE * 315 + b"\xc3"
     result = with_code(monkeypatch, NOISE[: len(readable)], readable)
     assert result.refusal == report.Refusal(report.PACKED, "50% of executable code is compressed")
 
 
-def test_filler_alone_refuses_as_unreadable(monkeypatch: pytest.MonkeyPatch) -> None:
-    for filler in (b"\x90", b"\xcc", b"\x00\x00"):
-        result = with_code(monkeypatch, filler * 32768)
-        assert result.refusal == report.Refusal(report.UNREADABLE, "too little readable code")
-
-
-def test_an_empty_section_is_not_packed(monkeypatch: pytest.MonkeyPatch) -> None:
-    result = with_code(monkeypatch, b"")
+@pytest.mark.parametrize(
+    "code",
+    [b"\x90" * 32768, b"\xcc" * 32768, b"\x00\x00" * 32768, b""],
+    ids=["nop", "int3", "zero", "empty"],
+)
+def test_filler_or_nothing_refuses_as_unreadable(
+    monkeypatch: pytest.MonkeyPatch, code: bytes
+) -> None:
+    result = with_code(monkeypatch, code)
     assert result.refusal == report.Refusal(report.UNREADABLE, "too little readable code")
 
 
