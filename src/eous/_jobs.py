@@ -1,4 +1,4 @@
-# Caps the committed memory of the current process with a Windows job object.
+# Windows memory: reads physical memory and caps the current process with a job object.
 
 from __future__ import annotations
 
@@ -52,7 +52,22 @@ class _MemoryCounters(ctypes.Structure):
     ]
 
 
+class _MemoryStatus(ctypes.Structure):
+    _fields_ = [
+        ("dwLength", wintypes.DWORD),
+        ("dwMemoryLoad", wintypes.DWORD),
+        ("ullTotalPhys", ctypes.c_uint64),
+        ("ullAvailPhys", ctypes.c_uint64),
+        ("ullTotalPageFile", ctypes.c_uint64),
+        ("ullAvailPageFile", ctypes.c_uint64),
+        ("ullTotalVirtual", ctypes.c_uint64),
+        ("ullAvailVirtual", ctypes.c_uint64),
+        ("ullAvailExtendedVirtual", ctypes.c_uint64),
+    ]
+
+
 _kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+_kernel32.GlobalMemoryStatusEx.argtypes = [ctypes.c_void_p]
 _kernel32.CreateJobObjectW.restype = wintypes.HANDLE
 _kernel32.GetCurrentProcess.restype = wintypes.HANDLE
 _kernel32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
@@ -83,6 +98,12 @@ def limit_memory(budget: int) -> None:
             _job, EXTENDED_LIMIT_INFORMATION, ctypes.byref(limits), ctypes.sizeof(limits)
         )
     )
+
+
+def physical_memory() -> int:
+    status = _MemoryStatus(dwLength=ctypes.sizeof(_MemoryStatus))
+    _check(_kernel32.GlobalMemoryStatusEx(ctypes.byref(status)))
+    return int(status.ullTotalPhys)
 
 
 def _check(succeeded: object) -> None:
