@@ -486,7 +486,7 @@ mod python {
     use pyo3::pybacked::PyBackedBytes;
     use pyo3::types::PyBytes;
 
-    const ICED_X86: &str = "1.21.0";
+    const ICED_X86: &str = "1.22.0";
 
     #[pyfunction]
     fn digest(
