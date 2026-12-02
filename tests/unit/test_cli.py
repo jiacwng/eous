@@ -303,10 +303,6 @@ def test_cross_counts_a_digest_alone_in_its_target(
     assert header["skipped_alone_in_target"] == 1
 
 
-def test_hash_without_a_file_is_a_usage_error(capsys: pytest.CaptureFixture[str]) -> None:
-    assert cli.main(["hash"]) == cli.USAGE
-
-
 def test_version_prints_and_succeeds(capsys: pytest.CaptureFixture[str]) -> None:
     assert cli.main(["--version"]) == cli.OK
     lines = capsys.readouterr().out.splitlines()
@@ -367,8 +363,20 @@ def test_a_named_pipe_is_refused_as_not_a_regular_file(
         (["match", "a", "b", "--min", "nan"], "'nan' is not a percentage from 0 to 100"),
         (["match", "a", "b", "--top", "x"], "'x' is not a count of 0 or more"),
         (["match", "a", "b", "--top", "-1"], "'-1' is not a count of 0 or more"),
+        (["match", "a", "b", "--min", "100.1"], "'100.1' is not a percentage from 0 to 100"),
+        (["cross", "a", "--min", "101"], "'101' is not a percentage from 0 to 100"),
+        (["cluster", "a", "--min", "-1"], "'-1' is not a percentage from 0 to 100"),
     ],
-    ids=["min text", "min high", "min nan", "top text", "top negative"],
+    ids=[
+        "min text",
+        "min high",
+        "min nan",
+        "top text",
+        "top negative",
+        "min just above",
+        "cross min high",
+        "cluster min negative",
+    ],
 )
 def test_a_bad_number_is_a_usage_error_that_names_it(
     args: list[str], message: str, capsys: pytest.CaptureFixture[str]
@@ -392,18 +400,12 @@ def test_differing_targets_are_a_usage_error(capsys: pytest.CaptureFixture[str])
     assert "different targets" in capsys.readouterr().err
 
 
-def test_compare_needs_two_inputs(capsys: pytest.CaptureFixture[str]) -> None:
-    assert cli.main(["compare", str(PE64)]) == cli.USAGE
-    captured = capsys.readouterr()
-    assert "usage: eous compare" in captured.err
-    assert "the following arguments are required: FILE-OR-DIGEST" in captured.err
-    assert cli.main(["compare"]) == cli.USAGE
-
-
 @pytest.mark.parametrize(
     ("argv", "missing"),
     [
         (["hash"], "FILE-OR-DIR"),
+        (["compare", "x"], "FILE-OR-DIGEST"),
+        (["compare"], "FILE-OR-DIGEST"),
         (["match", "query"], "DIGESTS-FILE"),
         (["cross"], "DIGESTS-FILE"),
         (["cluster", "--min", "50"], "DIGESTS-FILE"),
@@ -572,7 +574,7 @@ def test_compare_gives_a_file_the_same_deadline_as_hash(
 ) -> None:
     plant(tmp_path, "stall.exe")
     monkeypatch.setattr(report, "analyse", analyse_or_stall)
-    monkeypatch.setattr(pool, "TIME_BASE", 5.0)
+    monkeypatch.setattr(pool, "TIME_BASE", 2.0)
     assert cli.main(["compare", str(tmp_path / "stall.exe"), str(PE64)]) == cli.REFUSED
     assert "time limit" in capsys.readouterr().err
 
@@ -718,23 +720,6 @@ def test_a_hostile_label_is_escaped(
     assert r"\x1b" in printed
 
 
-@pytest.mark.parametrize(
-    ("command", "flag", "value"),
-    [
-        ("match", "--top", "-1"),
-        ("match", "--min", "100.1"),
-        ("cross", "--min", "101"),
-        ("cluster", "--min", "-1"),
-    ],
-)
-def test_a_value_outside_its_range_is_a_usage_error(
-    command: str, flag: str, value: str, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    known = known_file(tmp_path, PE64, PE64)
-    assert cli.main([*args_for(command, known), flag, value]) == cli.USAGE
-    assert flag in capsys.readouterr().err
-
-
 def test_the_help_example_is_the_digest_the_fixture_produces() -> None:
     text = digest_of(PE64)
     shown = next(
@@ -764,19 +749,24 @@ def test_compare_escapes_a_hostile_filename(
     assert r"\x1b" in printed
 
 
-def test_match_holds_back_anything_below_the_minimum(
+def test_match_holds_back_anything_below_the_minimum_before_top(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    known = known_file(tmp_path, PE64)
+    known = known_file(tmp_path, PE64, PE64)
     with known.open("a", encoding="utf-8") as handle:
         handle.write(record_line("weaker", weaker(digest_of(PE64)), 99))
 
-    assert cli.main(["match", str(PE64), str(known), "--min", "99"]) == cli.OK
+    assert cli.main(["match", str(PE64), str(known), "--min", "99", "--top", "2"]) == cli.OK
     captured = capsys.readouterr()
     lines = [line for line in captured.out.splitlines() if line]
-    assert len(lines) == 1
-    assert lines[0].startswith("100.0%")
+    assert len(lines) == 2
+    assert all(line.startswith("100.0%") for line in lines)
     assert "1 digest scored below 99%" in captured.err
+
+    assert cli.main(["match", str(PE64), str(known), "--min", "99", "--json"]) == cli.OK
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["below_minimum"] == 1
+    assert len(payload["matches"]) == 2
 
 
 def test_the_minimum_keeps_an_exact_score(
@@ -785,28 +775,6 @@ def test_the_minimum_keeps_an_exact_score(
     known = known_file(tmp_path, PE64)
     assert cli.main(["match", str(PE64), str(known), "--min", "100"]) == cli.OK
     assert len([line for line in capsys.readouterr().out.splitlines() if line]) == 1
-
-
-def test_match_json_counts_what_the_minimum_held_back(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    known = known_file(tmp_path, PE64)
-    with known.open("a", encoding="utf-8") as handle:
-        handle.write(record_line("weaker", weaker(digest_of(PE64)), 99))
-
-    assert cli.main(["match", str(PE64), str(known), "--min", "99", "--json"]) == cli.OK
-    payload = json.loads(capsys.readouterr().out)
-    assert payload["below_minimum"] == 1
-    assert len(payload["matches"]) == 1
-
-
-def test_the_minimum_applies_before_top(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    known = known_file(tmp_path, PE64, PE64)
-    with known.open("a", encoding="utf-8") as handle:
-        handle.write(record_line("weaker", weaker(digest_of(PE64)), 99))
-
-    assert cli.main(["match", str(PE64), str(known), "--top", "3", "--min", "99"]) == cli.OK
-    assert len([line for line in capsys.readouterr().out.splitlines() if line]) == 2
 
 
 def test_cross_scores_every_pair_once(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -825,14 +793,6 @@ def test_cross_names_both_sides_of_a_pair(
     line = capsys.readouterr().out.splitlines()[0]
     assert line.startswith("100.0%")
     assert line.endswith("left  right")
-
-
-def test_cross_pairs_inside_each_target(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    known = known_file(tmp_path, PE64, PE64, ELF64, ELF64)
-    assert cli.main(["cross", str(known)]) == cli.OK
-    captured = capsys.readouterr()
-    assert len([line for line in captured.out.splitlines() if line]) == 2
-    assert "2 pairs scored across pe64, elf64" in captured.err
 
 
 def test_cross_holds_back_anything_below_the_minimum(
@@ -857,10 +817,13 @@ def test_cross_is_a_usage_error_when_no_target_holds_two(
     assert "contains fewer than two digests" in captured.err
 
 
-def test_cross_json_writes_one_object_per_line(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
+def test_cross_pairs_inside_each_target(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     known = known_file(tmp_path, PE64, PE64, ELF64, ELF64)
+    assert cli.main(["cross", str(known)]) == cli.OK
+    captured = capsys.readouterr()
+    assert len([line for line in captured.out.splitlines() if line]) == 2
+    assert "2 pairs scored across pe64, elf64" in captured.err
+
     assert cli.main(["cross", str(known), "--json"]) == cli.OK
     lines = [json.loads(line) for line in capsys.readouterr().out.splitlines() if line]
 
@@ -919,20 +882,11 @@ def test_cluster_gives_every_digest_a_line(
     assert "3 digests in 2 clusters, 1 holding one digest" in captured.err
 
 
-def test_cluster_stays_inside_each_target(
+def test_cluster_json_stays_inside_each_target(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     known = known_file(tmp_path, PE64, ELF64, PE64)
-    assert cli.main(["cluster", str(known), "--min", "0"]) == cli.OK
-    names = [line.split()[0] for line in capsys.readouterr().out.splitlines()]
-    assert names == ["pe64:1", "pe64:1", "elf64:1"]
-
-
-def test_cluster_json_writes_one_object_per_cluster(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    known = known_file(tmp_path, PE64, ELF64, PE64)
-    assert cli.main(["cluster", str(known), "--min", "50", "--json"]) == cli.OK
+    assert cli.main(["cluster", str(known), "--min", "0", "--json"]) == cli.OK
     lines = [json.loads(line) for line in capsys.readouterr().out.splitlines() if line]
 
     header, *found, summary = lines
