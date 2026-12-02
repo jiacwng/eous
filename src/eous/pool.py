@@ -133,7 +133,8 @@ def _assign(
         worker.connection.send(task)
     except OSError:
         worker = _replace(worker, analyse_one)
-        worker.connection.send(task)
+        with contextlib.suppress(OSError):
+            worker.connection.send(task)
     worker.index = index
     worker.seconds = seconds
     worker.deadline = time.monotonic() + seconds

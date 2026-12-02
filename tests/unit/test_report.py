@@ -83,7 +83,29 @@ def test_a_writable_executable_section_refuses_as_packed(
     assert result.digest is None
     assert result.refusal is not None
     assert result.refusal.reason == report.PACKED
-    assert "writable" in result.refusal.detail
+    assert result.refusal.detail.startswith('executable section "')
+    assert result.refusal.detail.endswith('" is writable')
+
+
+def test_a_file_over_a_quarter_of_physical_memory_is_refused_unread(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(report, "_physical_memory", lambda: PE64.stat().st_size * 4 - 4)
+    monkeypatch.setattr(report.loader, "load", lambda *_, **__: pytest.fail("the file was read"))
+    refusal = report.analyse(PE64).refusal
+    assert refusal is not None
+    assert refusal.reason == report.UNREADABLE
+    assert refusal.detail.startswith("larger than a quarter of physical memory")
+
+
+def test_a_function_address_past_the_address_space_wraps(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    high = replace(loader.load(PE64, entry_points=True), image_base=loader.ADDRESS_SPACE - 0x10)
+    monkeypatch.setattr(report.loader, "load", lambda _, entry_points=False: high)
+    found = report.analyse_functions(PE64).functions
+    assert found
+    assert all(0 <= function.address < loader.ADDRESS_SPACE for function in found)
 
 
 def test_an_empty_writable_executable_section_keeps_the_digest(
