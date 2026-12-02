@@ -20,7 +20,7 @@ from typing import TYPE_CHECKING
 
 import numpy
 
-from eous import cluster, digest, functions, records, toolchain
+from eous import cluster, digest, functions, paths, records, toolchain
 
 if TYPE_CHECKING:
     from eous import report
@@ -113,7 +113,7 @@ def build_parser() -> argparse.ArgumentParser:
         description="Print one digest per file, or the cause when a file is skipped. "
         "A directory is walked, and every file under it is digested.",
     )
-    hash_command.add_argument("paths", nargs="+", type=Path, metavar="FILE-OR-DIR")
+    hash_command.add_argument("paths", nargs="+", type=_path, metavar="FILE-OR-DIR")
     hash_command.add_argument(
         "--quiet", action="store_true", help="suppress the lines for skipped files on stderr"
     )
@@ -128,8 +128,8 @@ def build_parser() -> argparse.ArgumentParser:
         help="score two files or two digests against each other",
         description="Score two inputs. Each may be a file or a digest string.",
     )
-    compare_command.add_argument("left", metavar="FILE-OR-DIGEST")
-    compare_command.add_argument("right", metavar="FILE-OR-DIGEST")
+    compare_command.add_argument("left", type=_given, metavar="FILE-OR-DIGEST")
+    compare_command.add_argument("right", type=_given, metavar="FILE-OR-DIGEST")
 
     match_command = commands.add_parser(
         "match",
@@ -138,8 +138,8 @@ def build_parser() -> argparse.ArgumentParser:
         "The file is what `eous hash --json` writes, one record per line. Entries built "
         "for another target are skipped.",
     )
-    match_command.add_argument("query", metavar="FILE-OR-DIGEST")
-    match_command.add_argument("known", type=Path, metavar="DIGESTS-FILE")
+    match_command.add_argument("query", type=_given, metavar="FILE-OR-DIGEST")
+    match_command.add_argument("known", type=_path, metavar="DIGESTS-FILE")
     match_command.add_argument(
         "--top", type=_count, default=10, help="how many results to print, default 10"
     )
@@ -154,7 +154,7 @@ def build_parser() -> argparse.ArgumentParser:
         "target, since two digests compare only when their targets match, and the "
         "targets follow in the order they first appear.",
     )
-    cross_command.add_argument("known", type=Path, metavar="DIGESTS-FILE")
+    cross_command.add_argument("known", type=_path, metavar="DIGESTS-FILE")
 
     cluster_command = commands.add_parser(
         "cluster",
@@ -169,7 +169,7 @@ def build_parser() -> argparse.ArgumentParser:
         "itself. A cluster stays inside one target, since two digests compare only when "
         "their targets match, and the targets follow in the order they first appear.",
     )
-    cluster_command.add_argument("known", type=Path, metavar="DIGESTS-FILE")
+    cluster_command.add_argument("known", type=_path, metavar="DIGESTS-FILE")
     cluster_command.add_argument(
         "--min",
         type=_percentage,
@@ -198,8 +198,8 @@ def build_parser() -> argparse.ArgumentParser:
         "256 bytes or more get a digest. Addresses are virtual addresses at the preferred "
         "image base.",
     )
-    functions_command.add_argument("query", type=Path, metavar="FILE")
-    functions_command.add_argument("known", type=Path, metavar="DIGESTS-FILE")
+    functions_command.add_argument("query", type=_path, metavar="FILE")
+    functions_command.add_argument("known", type=_path, metavar="DIGESTS-FILE")
     functions_command.add_argument(
         "--top", type=_count, default=10, help="how many stored files to print, default 10"
     )
@@ -212,7 +212,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     functions_command.add_argument(
         "--names",
-        type=Path,
+        type=_path,
         metavar="NAMES-FILE",
         help="a file of sha256, a tab, a hexadecimal address, a tab, then a function name",
     )
@@ -220,7 +220,7 @@ def build_parser() -> argparse.ArgumentParser:
     for command in (match_command, cross_command, cluster_command, functions_command):
         command.add_argument(
             "--labels",
-            type=Path,
+            type=_path,
             metavar="LABELS-FILE",
             help="a file of sha256, a tab, then a label, shown beside each digest",
         )
@@ -247,6 +247,16 @@ def _count(text: str) -> int:
     if value < 0:
         raise argparse.ArgumentTypeError(f"{text!r} is not a count of 0 or more")
     return value
+
+
+def _given(text: str) -> str:
+    if not text:
+        raise argparse.ArgumentTypeError("an empty argument names nothing")
+    return text
+
+
+def _path(text: str) -> Path:
+    return Path(_given(text))
 
 
 def _percentage(text: str) -> float:
@@ -279,7 +289,7 @@ def main(argv: list[str] | None = None) -> int:
         if _closed_pipe(exc):
             _quieten_stdout()
             return OK
-        _warn(f"internal error: {exc}")
+        _warn(f"internal error: {_readable(str(exc))}")
         try:
             sys.stdout.flush()
         except OSError:
@@ -328,7 +338,7 @@ def _run_hash(args: argparse.Namespace) -> int:
         _warn("--functions needs --json")
         return USAGE
 
-    paths, failures = _expand(args.paths)
+    files, failures = _expand(args.paths)
     unwalked = [
         report.Analysis(
             Path(str(failure.filename)),
@@ -338,17 +348,17 @@ def _run_hash(args: argparse.Namespace) -> int:
         )
         for failure in failures
     ]
-    if not paths and not unwalked:
+    if not files and not unwalked:
         named = ", ".join(_readable(str(path)) for path in args.paths)
         _warn(f"{named}: no file to hash")
         return USAGE
 
-    labelled = len(paths) > 1 or paths != args.paths or bool(unwalked)
+    labelled = len(files) > 1 or files != args.paths or bool(unwalked)
     refused = False
     failed = False
 
     try:
-        analysed = _analyse(paths, args.functions) if paths else ()
+        analysed = _analyse(files, args.functions) if files else ()
         for result in itertools.chain(unwalked, analysed):
             refused = refused or result.refusal is not None
             failed = failed or _failed(result)
@@ -819,11 +829,8 @@ def _rows(
         rows.append(
             _Row(
                 function,
-                float(matched.in_file[place].max()),
-                [
-                    kept[file]
-                    for file in numpy.flatnonzero(matched.in_file[place] >= functions.MATCH)
-                ],
+                float(matched.best[place]),
+                [kept[file] for file in matched.holding[place]],
                 kept[owners[best]],
                 held[best].address,
                 names[kept[owners[source]].sha256, held[source].address] if named >= 0 else None,
@@ -1037,22 +1044,22 @@ def _analyse(paths: list[Path], with_functions: bool) -> Iterator[report.Analysi
     return pool.analyse(paths, report.analyse_functions if with_functions else report.analyse)
 
 
-def _expand(paths: list[Path]) -> tuple[list[Path], list[OSError]]:
+def _expand(given: list[Path]) -> tuple[list[Path], list[OSError]]:
     found: list[Path] = []
     seen: set[Path] = set()
     failures: list[OSError] = []
-    for path in paths:
-        if os.path.isdir(path):
+    for path in given:
+        opened = paths.long_path(path)
+        if os.path.isdir(opened):
             walked = sorted(
-                p
-                for root, _, names in os.walk(path, onerror=failures.append)
-                for p in (Path(root) / name for name in names)
-                if os.path.isfile(p)
+                Path(str(path) + root[len(str(opened)) :]) / name
+                for root, _, names in os.walk(opened, onerror=failures.append)
+                for name in names
             )
         else:
             walked = [path]
         for candidate in walked:
-            real = Path(os.path.realpath(candidate))
+            real = Path(os.path.realpath(paths.long_path(candidate)))
             if real not in seen:
                 seen.add(real)
                 found.append(candidate)

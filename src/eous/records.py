@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TextIO
 
-from eous import digest
+from eous import digest, paths
 
 SHA256_PATTERN = re.compile("[0-9a-f]{64}")
 
@@ -47,7 +47,7 @@ class Digests:
 def open_text(path: Path) -> TextIO:
     # Windows tools put a byte-order mark in front of UTF-8 text, and the `>` of
     # Windows PowerShell 5.1 writes UTF-16.
-    handle = path.open("rb")
+    handle = paths.long_path(path).open("rb")
     mark = handle.peek(2)[:2]
     encoding = "utf-16" if mark in (codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE) else "utf-8-sig"
     return io.TextIOWrapper(handle, encoding=encoding, errors="replace")

@@ -57,7 +57,8 @@ def test_the_file_score_is_the_matched_share_of_both_files_function_bytes() -> N
     stored = table((300, shared), (500, other))
     matched = functions.match(query, stored, places(0, 1), places())
     assert matched.files.tolist() == pytest.approx([(300 + 300) / (1000 + 300) * 100, 0.0])
-    assert matched.in_file[0].tolist() == pytest.approx([100.0, 0.0], abs=20)
+    assert matched.best[0] == 100.0
+    assert matched.holding[0].tolist() == [0]
     assert matched.closest[0] == 0
     assert matched.named.tolist() == [-1, -1]
 
@@ -66,12 +67,13 @@ def test_a_match_under_fifty_counts_for_nothing() -> None:
     one = sketch(1)
     weak = blended(one, sketch(2), SLOTS * 3 // 4)
     strong = blended(one, sketch(2), SLOTS // 4)
-    matched = functions.match(
-        table((400, one)), table((400, weak), (400, strong)), places(0, 1), places()
-    )
-    assert 0.0 < matched.in_file[0, 0] < functions.MATCH < matched.in_file[0, 1] < 100.0
+    stored = table((400, weak), (400, strong))
+    matched = functions.match(table((400, one)), stored, places(0, 1), places())
+    weak_score, strong_score = functions.scores(stored, table((400, one)).sketches, 100)
+    assert 0.0 < weak_score < functions.MATCH < strong_score < 100.0
+    assert matched.holding[0].tolist() == [1]
     assert matched.files[0] == 0.0
-    assert matched.files[1] == pytest.approx(matched.in_file[0, 1])
+    assert matched.files[1] == pytest.approx(strong_score)
 
 
 def test_the_name_is_the_closest_named_match() -> None:

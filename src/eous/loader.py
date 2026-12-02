@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import struct
 import warnings
 from collections.abc import Callable
@@ -14,6 +15,8 @@ from typing import Any
 
 import lief
 import numpy
+
+from eous import paths
 
 lief.logging.disable()
 
@@ -29,6 +32,9 @@ COFF_SECTION_COUNT_OFFSET = 6
 COFF_HEADER_END = 24
 SECTION_HEADER_SIZE = 40
 SECTION_RAW_SIZE_OFFSET = 16
+ELF_DATA_OFFSET = 5
+ELF_BIG_ENDIAN = 2
+ELF_MACHINE_OFFSET = 18
 
 PE_ARCHES = {"I386": "x86", "AMD64": "x86-64"}
 ELF_ARCHES = {"I386": "x86", "X86_64": "x86-64"}
@@ -145,6 +151,7 @@ def read_clr(binary: Any) -> tuple[bool, bool]:
 
 
 def load(path: Path, entry_points: bool = False) -> Binary:
+    path = paths.long_path(path)
     try:
         directory, regular, present = path.is_dir(), path.is_file(), path.exists()
     except (OSError, ValueError) as exc:
@@ -152,17 +159,20 @@ def load(path: Path, entry_points: bool = False) -> Binary:
     if directory:
         raise LoaderError("path is a directory")
     if not regular:
-        raise LoaderError("not a regular file" if present else "file is absent")
+        if present:
+            raise LoaderError("not a regular file")
+        raise LoaderError("broken symbolic link" if path.is_symlink() else "file is absent")
 
     try:
         with path.open("rb") as handle:
-            head = handle.read(32)
+            head = handle.read(DOS_HEADER_SIZE)
             if head[:2] != b"MZ" and head[:4] != b"\x7fELF":
                 if lief.is_macho(list(head)):
                     raise UnsupportedFormatError("macho")
                 if lief.is_coff(path):
                     raise UnsupportedFormatError("coff")
                 raise LoaderError("no recognised container")
+            _check_machine(handle, head)
             raw = head + handle.read()
     except OSError as exc:
         raise LoaderError(f"cannot read: {exc.strerror}") from exc
@@ -185,6 +195,40 @@ def load(path: Path, entry_points: bool = False) -> Binary:
         failure = LoaderError(f"cannot parse: {exc}")
         failure.sha256 = sha256
         raise failure from exc
+
+
+def _check_machine(handle: io.BufferedReader, head: bytes) -> None:
+    name = _machine(handle, head)
+    handle.seek(len(head))
+    arches = ELF_ARCHES if head[:4] == b"\x7fELF" else PE_ARCHES
+    if name is not None and name not in arches:
+        handle.seek(0)
+        failure = UnsupportedArchError(name)
+        failure.sha256 = hashlib.file_digest(handle, "sha256").hexdigest()
+        raise failure
+
+
+def _machine(handle: io.BufferedReader, head: bytes) -> str | None:
+    if head[:4] == b"\x7fELF":
+        if len(head) < ELF_MACHINE_OFFSET + 2:
+            return None
+        order = ">" if head[ELF_DATA_OFFSET] == ELF_BIG_ENDIAN else "<"
+        machine = struct.unpack_from(f"{order}H", head, ELF_MACHINE_OFFSET)[0]
+        try:
+            return str(lief.ELF.ARCH(machine).name)
+        except ValueError:
+            return str(machine)
+    if len(head) < DOS_HEADER_SIZE:
+        return None
+    handle.seek(struct.unpack_from("<I", head, DOS_LFANEW_OFFSET)[0])
+    signature = handle.read(6)
+    if len(signature) < 6 or signature[:4] != b"PE\0\0":
+        return None
+    machine = struct.unpack_from("<H", signature, 4)[0]
+    try:
+        return str(lief.PE.Header.MACHINE_TYPES(machine).name)
+    except ValueError:
+        return str(machine)
 
 
 def _parse(raw: bytes, entry_points: bool) -> lief.PE.Binary | lief.ELF.Binary | None:
