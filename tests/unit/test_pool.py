@@ -1,5 +1,6 @@
 # The worker pool: a memory limit per worker and a worker replaced after it dies.
 
+import multiprocessing
 import sys
 from pathlib import Path
 
@@ -50,3 +51,21 @@ def test_an_exception_in_a_worker_refuses_that_file_and_the_batch_goes_on() -> N
     assert [r.refusal for r in results] == [
         report.Refusal(report.INTERNAL_ERROR, "RuntimeError: boom")
     ] * 2
+
+
+def test_a_replacement_worker_that_dies_at_once_refuses_only_that_file(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def dead(analyse_one: pool.Analyse) -> pool._Worker:
+        parent, child = multiprocessing.Pipe()
+        child.close()
+        process = multiprocessing.Process(target=int)
+        process.start()
+        process.join()
+        return pool._Worker(process, parent)
+
+    monkeypatch.setattr(pool, "_start", dead)
+    results = list(pool.analyse([PE64], report.analyse))
+    assert [r.refusal for r in results] == [
+        report.Refusal(report.UNREADABLE, "the analysis process ended abruptly")
+    ]
